@@ -350,7 +350,7 @@ def build_ffplay_args(
     if filters:
         args.extend(["-af", ",".join(filters)])
     if url.startswith(("http://", "https://")):
-        args.extend(["-user_agent", "PlexAudiobooks/0.5.4"])
+        args.extend(["-user_agent", "PlexAudiobooks/0.5.5"])
         if headers:
             args.extend(["-headers", headers])
     args.append(url)

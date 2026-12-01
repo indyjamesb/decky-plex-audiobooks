@@ -3,7 +3,13 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from plex import PlexClient, PlexError, normalize_server_url, parse_track_progress_flag
+from plex import (
+    PlexClient,
+    PlexError,
+    normalize_server_url,
+    parse_chapter_marks,
+    parse_track_progress_flag,
+)
 
 TOKEN = "super-secret-token-value"
 
@@ -88,6 +94,45 @@ class Handler(BaseHTTPRequestHandler):
                         "parentTitle": "Ursula K. Le Guin",
                         "thumb": "/library/metadata/10/thumb",
                     }]
+                }
+            }).encode()
+            content_type = "application/json"
+        elif path == "/library/metadata/30":
+            body = json.dumps({
+                "MediaContainer": {
+                    "Metadata": [{
+                        "ratingKey": "30",
+                        "title": "Two Files",
+                        "parentTitle": "Author",
+                    }]
+                }
+            }).encode()
+            content_type = "application/json"
+        elif path == "/library/metadata/30/children":
+            body = json.dumps({
+                "MediaContainer": {
+                    "totalSize": 2,
+                    "size": 2,
+                    "Metadata": [
+                        _track("32", "Part Two", 2, 60_000, 0, 0),
+                        _track("31", "Part One", 1, 60_000, 0, 0),
+                    ],
+                }
+            }).encode()
+            content_type = "application/json"
+        elif path in ("/library/metadata/31,32", "/library/metadata/32,31"):
+            body = json.dumps({
+                "MediaContainer": {
+                    "Metadata": [
+                        _track("31", "Part One", 1, 60_000, 0, 0),
+                        {
+                            **_track("32", "Part Two", 2, 60_000, 0, 0),
+                            "Chapter": [
+                                {"tag": "Later", "index": 2, "startTimeOffset": 30_000, "endTimeOffset": 60_000},
+                                {"tag": "Opening", "index": 1, "startTimeOffset": 0, "endTimeOffset": 30_000},
+                            ],
+                        },
+                    ]
                 }
             }).encode()
             content_type = "application/json"
@@ -220,6 +265,42 @@ class PlexClientTests(unittest.TestCase):
         self.assertTrue(raised.exception.unreachable)
         self.assertNotIn(TOKEN, raised.exception.message)
         self.assertIn("Can't reach", raised.exception.message)
+
+    def test_chapter_markers_are_requested_on_the_track(self):
+        book, tracks = self.client.get_book("30")
+        self.assertEqual(book["title"], "Two Files")
+        self.assertEqual([track.rating_key for track in tracks], ["31", "32"])
+        self.assertEqual(tracks[0].chapters, [])
+        self.assertEqual(
+            [(mark.title, mark.start_ms, mark.end_ms) for mark in tracks[1].chapters],
+            [("Opening", 0, 30_000), ("Later", 30_000, 60_000)],
+        )
+        paths = [path for _method, path, _header in Handler.requests]
+        self.assertTrue(any(path.startswith("/library/metadata/30/children") for path in paths))
+        chapter_calls = [path for path in paths if "includeChapters=1" in path]
+        self.assertTrue(chapter_calls)
+        self.assertTrue(any("31" in path and "32" in path for path in chapter_calls))
+        for path in paths:
+            self.assertNotIn(TOKEN, path)
+
+    def test_one_chapter_marker_does_not_split_the_file(self):
+        self.assertEqual(
+            parse_chapter_marks(
+                {"Chapter": {"tag": "Only", "startTimeOffset": 0, "endTimeOffset": 1_000}},
+                1_000,
+            ),
+            [],
+        )
+        marks = parse_chapter_marks(
+            {
+                "Chapter": [
+                    {"tag": "B", "startTimeOffset": "50", "endTimeOffset": 100},
+                    {"tag": "A", "startTimeOffset": 0, "endTimeOffset": 50},
+                ]
+            },
+            100,
+        )
+        self.assertEqual([(mark.title, mark.start_ms, mark.end_ms) for mark in marks], [("A", 0, 50), ("B", 50, 100)])
 
     def test_xml_prefs_flag(self):
         text = '<Setting id="enableTrackOffsets" label="Store track progress" type="bool" value="0"/>'

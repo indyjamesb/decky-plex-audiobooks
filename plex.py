@@ -18,7 +18,14 @@ import urllib.parse
 import urllib.request
 
 from plex_auth import PlexError, _reason, client_headers, ssl_context
-from progress import AudioTrack, PLEX_SORT, normalize_book_sort, timeline_duration_ms
+from progress import (
+    AudioTrack,
+    ChapterMark,
+    PLEX_SORT,
+    normalize_book_sort,
+    normalize_chapter_marks,
+    timeline_duration_ms,
+)
 
 _IDENTIFIER = "com.plexapp.plugins.library"
 _UNREACHABLE = (
@@ -58,6 +65,39 @@ def parse_book(meta: dict) -> dict:
         "last_viewed_at": _as_int(meta.get("lastViewedAt")),
         "added_at": _as_int(meta.get("addedAt")),
     }
+
+
+def raw_chapter_marks(meta: dict) -> list[tuple[str, int, int]]:
+    """Chapter markers on one Plex metadata item. Empty when Plex sent none.
+
+    Plex names the list ``Chapter``. A single chapter sometimes arrives as one
+    object rather than a one-item list.
+    """
+
+    raw_items = meta.get("Chapter")
+    if raw_items is None:
+        raw_items = meta.get("Chapters")
+    if isinstance(raw_items, dict):
+        raw_items = [raw_items]
+    if not isinstance(raw_items, list):
+        return []
+    marks: list[tuple[str, int, int]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("tag") or item.get("title") or ""
+        marks.append((
+            str(title),
+            _as_int(item.get("startTimeOffset")),
+            _as_int(item.get("endTimeOffset")),
+        ))
+    return marks
+
+
+def parse_chapter_marks(meta: dict, duration_ms: int) -> list[ChapterMark]:
+    """Usable chapter markers for one file. Empty when the file stays one chapter."""
+
+    return normalize_chapter_marks(raw_chapter_marks(meta), duration_ms)
 
 
 def parse_track(meta: dict) -> AudioTrack | None:
@@ -296,7 +336,48 @@ class PlexClient:
             if len(metadata) < page_size:
                 break
         tracks.sort(key=lambda track: (track.parent_index, track.index, track.rating_key))
+        self._load_chapter_markers(tracks)
         return tracks
+
+    def _load_chapter_markers(self, tracks: list[AudioTrack]) -> None:
+        """Attach chapter markers from each track's own metadata.
+
+        Album children do not include chapter markers. Plex returns them on
+        ``GET /library/metadata/{track}?includeChapters=1``. Several track keys
+        can be requested together. A failure leaves every file as one chapter,
+        which is how a book with no markers already behaves.
+        """
+
+        keys = [track.rating_key for track in tracks if track.rating_key]
+        if not keys:
+            return
+        found: dict[str, list[tuple[str, int, int]]] = {}
+        try:
+            for start in range(0, len(keys), 40):
+                chunk = keys[start:start + 40]
+                joined = ",".join(urllib.parse.quote(key, safe="") for key in chunk)
+                payload, _text = self._get_json(
+                    f"/library/metadata/{joined}?includeChapters=1",
+                    timeout=20,
+                )
+                if payload is None:
+                    continue
+                metas = (payload.get("MediaContainer") or {}).get("Metadata") or []
+                if isinstance(metas, dict):
+                    metas = [metas]
+                for meta in metas:
+                    if not isinstance(meta, dict):
+                        continue
+                    key = str(meta.get("ratingKey") or "")
+                    if key:
+                        found[key] = raw_chapter_marks(meta)
+        except PlexError:
+            _warn_chapter_markers()
+        for track in tracks:
+            raw = found.get(track.rating_key)
+            if raw is None:
+                continue
+            track.chapters = normalize_chapter_marks(raw, track.duration_ms)
 
     def timeline(
         self,
@@ -388,3 +469,16 @@ class PlexClient:
 
         encoded_image = base64.b64encode(raw).decode("ascii")
         return f"data:image/jpeg;base64,{encoded_image}"
+
+
+def _warn_chapter_markers() -> None:
+    try:
+        import decky
+    except Exception:
+        return
+    try:
+        decky.logger.warning(
+            "Could not read chapter markers from Plex. This book will use one chapter per file."
+        )
+    except Exception:
+        return

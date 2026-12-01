@@ -82,6 +82,12 @@ export interface ChapterSummary {
   title: string;
   duration_ms: number;
   index: number;
+  /** File this chapter belongs to. Absent on older backends, where ``index`` is the file. */
+  file_index?: number;
+  /** Start of this chapter inside its file, in milliseconds. */
+  start_ms?: number;
+  /** Start of this chapter on the whole-book clock, in milliseconds. */
+  book_start_ms?: number;
 }
 
 export interface BookDetail extends ActionResult {
@@ -107,6 +113,8 @@ export interface PlaybackStatus {
   chapter_count: number;
   chapter_position_ms: number;
   chapter_duration_ms: number;
+  /** ``marker`` when the chapter list comes from chapters inside files. ``file`` when each file is a chapter. */
+  chapter_source?: "file" | "marker";
   book_position_ms: number;
   book_duration_ms: number;
   speed: number;

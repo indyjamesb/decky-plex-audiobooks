@@ -48,12 +48,16 @@ from plex_auth import (
 )
 from progress import (
     AudioTrack,
+    book_chapters,
     book_position,
+    chapter_progress,
+    chapter_rows,
     choose_resume,
+    next_chapter_target,
     normalize_book_sort,
     normalize_log_level,
     playback_outcome,
-    previous_target,
+    previous_chapter_target,
     reported_position_ms,
     skip_position,
     snap_speed,
@@ -61,7 +65,7 @@ from progress import (
     track_is_complete,
 )
 
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 REPORT_INTERVAL_S = 10
 # A dropped stream can die, reconnect, and die again. Three reconnects, then pause.
 PREMATURE_RETRY_LIMIT = 3
@@ -933,10 +937,7 @@ class Plugin:
         return {
             "success": True,
             "book": _public_book({**book, "cover": cover}),
-            "tracks": [
-                {"title": track.title, "duration_ms": track.duration_ms, "index": index}
-                for index, track in enumerate(tracks)
-            ],
+            "tracks": chapter_rows(tracks),
             "resume_index": resume.index,
             "resume_offset_ms": resume.offset_ms,
             "finished": resume.finished,
@@ -1116,27 +1117,40 @@ class Plugin:
             return await self._start_track_locked(new_index, new_offset)
 
     async def next_chapter(self):
+        """Go to the next chapter.
+
+        Inside one file this seeks to that chapter's start and leaves the Plex
+        track unmarked. Moving to another file marks the file you left played,
+        the same as a book that is one chapter per file. On the last chapter of
+        the last file, the book ends.
+        """
+
         async with self._lock:
             if not self.tracks:
                 return {"success": False, "message": "Nothing is playing."}
-            current = self.tracks[self.index]
-            await self._report_locked(current, "stopped", current.duration_ms, finishing=True)
-            await self._scrobble_locked(current, True)
-            current.view_count = max(1, current.view_count)
-            current.view_offset_ms = 0
-            if self.index + 1 >= len(self.tracks):
+            chapters = book_chapters(self.tracks)
+            target = next_chapter_target(chapters, self.index, self._current_offset())
+            if target is None:
+                current = self.tracks[self.index]
+                await self._finish_file_locked(current)
                 if self.player is not None:
                     self.rest_offset_ms = current.duration_ms
                     self.player.stop()
                 self._kick_game_audio()
                 return {"success": True, "message": "That's the end of the book."}
-            return await self._start_track_locked(self.index + 1, 0)
+            file_index, offset_ms = target
+            if file_index != self.index:
+                await self._finish_file_locked(self.tracks[self.index])
+            return await self._start_track_locked(file_index, offset_ms)
 
     async def previous_chapter(self):
         async with self._lock:
             if not self.tracks:
                 return {"success": False, "message": "Nothing is playing."}
-            target_index, target_offset = previous_target(self.index, self._current_offset())
+            chapters = book_chapters(self.tracks)
+            target_index, target_offset = previous_chapter_target(
+                chapters, self.index, self._current_offset()
+            )
             if target_index < self.index:
                 self._schedule_align(target_index)
             return await self._start_track_locked(target_index, target_offset)
@@ -1294,7 +1308,8 @@ class Plugin:
             self._kick_game_audio()
             return {"success": False, "message": self.last_error}
         title = (self.book or {}).get("title") or "Audiobook"
-        decky.logger.info("Playing %s — %s", title, track.title)
+        place = chapter_progress(book_chapters(self.tracks), index, offset_ms)
+        decky.logger.info("Playing %s — %s", title, place.title or track.title)
         self._started_wall = time.monotonic()
         await asyncio.sleep(0.6)
         exit_code = self.player.poll()
@@ -1348,6 +1363,14 @@ class Plugin:
         except Exception:
             decky.logger.warning("Progress report failed (%s)", state)
             return False
+
+    async def _finish_file_locked(self, track: AudioTrack) -> None:
+        """Mark this file played. Used when leaving it, not when skipping a chapter inside it."""
+
+        await self._report_locked(track, "stopped", track.duration_ms, finishing=True)
+        await self._scrobble_locked(track, True)
+        track.view_count = max(1, track.view_count)
+        track.view_offset_ms = 0
 
     async def _scrobble_locked(self, track: AudioTrack, played: bool) -> None:
         try:
@@ -1487,10 +1510,7 @@ class Plugin:
             return
         track = self.tracks[self.index]
         self.player.mark_inactive()
-        await self._report_locked(track, "stopped", track.duration_ms, finishing=True)
-        await self._scrobble_locked(track, True)
-        track.view_count = max(1, track.view_count)
-        track.view_offset_ms = 0
+        await self._finish_file_locked(track)
         if self.index + 1 < len(self.tracks):
             await self._start_track_locked(self.index + 1, 0)
             return
@@ -1528,6 +1548,7 @@ class Plugin:
             "chapter_count": 0,
             "chapter_position_ms": 0,
             "chapter_duration_ms": 0,
+            "chapter_source": "file",
             "book_position_ms": 0,
             "book_duration_ms": 0,
             "speed": speed,
@@ -1545,7 +1566,7 @@ class Plugin:
             return base
         offset = self._current_offset()
         position, total = book_position(self.tracks, self.index, offset)
-        track = self.tracks[self.index]
+        place = chapter_progress(book_chapters(self.tracks), self.index, offset)
         playing = bool(self.player and self.player.process_alive() and not self.player.paused)
         paused = bool(self.player and self.player.paused)
         base.update({
@@ -1555,11 +1576,12 @@ class Plugin:
             "title": self.book.get("title") or "",
             "author": self.book.get("author") or "",
             "cover": self.cover or "",
-            "chapter_title": track.title,
-            "chapter_index": self.index,
-            "chapter_count": len(self.tracks),
-            "chapter_position_ms": offset,
-            "chapter_duration_ms": track.duration_ms,
+            "chapter_title": place.title,
+            "chapter_index": place.index,
+            "chapter_count": place.count,
+            "chapter_position_ms": place.position_ms,
+            "chapter_duration_ms": place.duration_ms,
+            "chapter_source": "marker" if place.from_markers else "file",
             "book_position_ms": position,
             "book_duration_ms": total,
             "album_key": self.book.get("rating_key") or "",

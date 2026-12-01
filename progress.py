@@ -10,6 +10,14 @@ is how a multi-file book continues at the next file.
 That layout matches the approach in Music Assistant's Plex provider
 (Apache-2.0, music-assistant/server PR 3748). The functions here are original.
 
+Chapters the listener skips between are a separate list. A file with two or
+more Plex chapter markers contributes those markers (title and start time).
+A file with none, or only one, stays a single chapter named after the file.
+Next and previous walk that list. Seeking stays inside the file when the
+next chapter is in the same file. Crossing into another file still uses the
+per-file progress above. The position reported to Plex is always the offset
+in the file, which is what other apps resume.
+
 Chronicle (GPL-3.0) was only used to confirm a public Plex API fact: timeline
 ``time`` and ``playbackTime`` are progress in milliseconds. No Chronicle code
 is copied. See NOTICE.
@@ -17,7 +25,7 @@ is copied. See NOTICE.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 # A file is finished when playback is within this many milliseconds of its end.
@@ -34,9 +42,22 @@ _CLEARED_OFFSET_MS = 5000
 RESTART_CHAPTER_AFTER_MS = 3000
 
 
+@dataclass(frozen=True)
+class ChapterMark:
+    """One chapter marker inside a file. Times are milliseconds from that file's start."""
+
+    title: str
+    start_ms: int
+    end_ms: int
+
+
 @dataclass
 class AudioTrack:
-    """One Plex track (a file, or one chapter if Plex split the book that way)."""
+    """One Plex track (a file, or one chapter if Plex split the book that way).
+
+    ``chapters`` is empty unless this file has two or more markers. Playback
+    progress stays on the file either way.
+    """
 
     rating_key: str
     title: str
@@ -46,6 +67,7 @@ class AudioTrack:
     view_offset_ms: int = 0
     view_count: int = 0
     part_key: str = ""
+    chapters: list[ChapterMark] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.rating_key = str(self.rating_key or "")
@@ -56,6 +78,34 @@ class AudioTrack:
         self.view_offset_ms = max(0, int(self.view_offset_ms or 0))
         self.view_count = max(0, int(self.view_count or 0))
         self.part_key = self.part_key or ""
+        self.chapters = list(self.chapters or [])
+
+
+@dataclass(frozen=True)
+class BookChapter:
+    """One row in the chapter list the listener sees.
+
+    ``start_ms`` and ``end_ms`` are offsets inside ``file_index``. ``from_marker``
+    is false when this row is the whole file.
+    """
+
+    file_index: int
+    title: str
+    start_ms: int
+    end_ms: int
+    from_marker: bool
+
+
+@dataclass(frozen=True)
+class ChapterProgress:
+    """Where playback is inside the listener's chapter list."""
+
+    index: int
+    count: int
+    title: str
+    position_ms: int
+    duration_ms: int
+    from_markers: bool
 
 
 @dataclass(frozen=True)
@@ -197,6 +247,209 @@ def previous_target(index: int, offset_ms: int) -> tuple[int, int]:
     if index <= 0 or offset_ms > RESTART_CHAPTER_AFTER_MS:
         return max(0, index), 0
     return index - 1, 0
+
+
+def normalize_chapter_marks(
+    raw: list[tuple[str, int, int]],
+    duration_ms: int,
+) -> list[ChapterMark]:
+    """Marker chapters for one file, or an empty list when the file stays one chapter.
+
+    Two markers with different start times split the file. One marker, or none,
+    does not: a single label covering the whole file would only rename the
+    chapter. Starts at or past the file duration are dropped. Each chapter then
+    runs until the next marker. The last one runs to the file duration, so a
+    marker that Plex ends a few milliseconds past the file still stops at the
+    audio.
+    """
+
+    duration = max(0, int(duration_ms or 0))
+    ordered: list[tuple[int, int, str]] = []
+    for title, start, end in raw:
+        try:
+            start_ms = int(start)
+            end_ms = int(end)
+        except (TypeError, ValueError):
+            continue
+        if start_ms < 0:
+            start_ms = 0
+        if duration > 0 and start_ms >= duration:
+            continue
+        ordered.append((start_ms, max(0, end_ms), str(title or "").strip()))
+    ordered.sort(key=lambda item: (item[0], item[1]))
+    deduped: list[tuple[int, int, str]] = []
+    for item in ordered:
+        if deduped and deduped[-1][0] == item[0]:
+            continue
+        deduped.append(item)
+    if len(deduped) < 2:
+        return []
+    marks: list[ChapterMark] = []
+    last = len(deduped) - 1
+    for index, (start_ms, end_ms, title) in enumerate(deduped):
+        if index < last:
+            end_ms = deduped[index + 1][0]
+        elif duration > start_ms:
+            end_ms = duration
+        elif end_ms <= start_ms:
+            end_ms = start_ms
+        if end_ms < start_ms:
+            end_ms = start_ms
+        marks.append(ChapterMark(title or f"Chapter {index + 1}", start_ms, end_ms))
+    return marks
+
+
+def book_chapters(tracks: list[AudioTrack]) -> list[BookChapter]:
+    """Chapter list for a book.
+
+    Files that have markers contribute those chapters, in file order. Every
+    other file is one chapter. A multi-file book with no markers is therefore
+    still one chapter per file.
+    """
+
+    rows: list[BookChapter] = []
+    for file_index, track in enumerate(tracks):
+        marks = list(track.chapters)
+        if len(marks) < 2:
+            rows.append(BookChapter(
+                file_index=file_index,
+                title=track.title or "Untitled",
+                start_ms=0,
+                end_ms=max(0, track.duration_ms),
+                from_marker=False,
+            ))
+            continue
+        for mark in marks:
+            rows.append(BookChapter(
+                file_index=file_index,
+                title=mark.title,
+                start_ms=mark.start_ms,
+                end_ms=mark.end_ms,
+                from_marker=True,
+            ))
+    return rows
+
+
+def chapter_rows(tracks: list[AudioTrack]) -> list[dict]:
+    """Chapter rows for the book page.
+
+    ``index`` is the position in this list. ``file_index`` and ``start_ms`` are
+    where Play starts. ``book_start_ms`` is that spot on the whole-book clock.
+    """
+
+    rows: list[dict] = []
+    for index, chapter in enumerate(book_chapters(tracks)):
+        before = sum(item.duration_ms for item in tracks[:chapter.file_index])
+        rows.append({
+            "title": chapter.title,
+            "duration_ms": max(0, chapter.end_ms - chapter.start_ms),
+            "index": index,
+            "file_index": chapter.file_index,
+            "start_ms": chapter.start_ms,
+            "book_start_ms": before + chapter.start_ms,
+        })
+    return rows
+
+
+def chapter_index_at(chapters: list[BookChapter], file_index: int, offset_ms: int) -> int:
+    """Index of the chapter that contains this file position.
+
+    A position before the first marker of the file still belongs to that first
+    chapter. A position past the last marker stays on the last chapter.
+    """
+
+    if not chapters:
+        return 0
+    offset = max(0, int(offset_ms))
+    best: int | None = None
+    first_in_file: int | None = None
+    for index, chapter in enumerate(chapters):
+        if chapter.file_index < file_index:
+            continue
+        if chapter.file_index > file_index:
+            break
+        if first_in_file is None:
+            first_in_file = index
+        if chapter.start_ms <= offset:
+            best = index
+        else:
+            break
+    if best is not None:
+        return best
+    if first_in_file is not None:
+        return first_in_file
+    return len(chapters) - 1
+
+
+def chapter_progress(
+    chapters: list[BookChapter],
+    file_index: int,
+    offset_ms: int,
+) -> ChapterProgress:
+    """Title, index, and position within the current chapter."""
+
+    count = len(chapters)
+    if count == 0:
+        return ChapterProgress(0, 0, "", 0, 0, False)
+    index = chapter_index_at(chapters, file_index, offset_ms)
+    chapter = chapters[index]
+    span = max(0, chapter.end_ms - chapter.start_ms)
+    into = max(0, int(offset_ms) - chapter.start_ms)
+    if span > 0:
+        into = min(into, span)
+    return ChapterProgress(
+        index=index,
+        count=count,
+        title=chapter.title,
+        position_ms=into,
+        duration_ms=span,
+        from_markers=any(item.from_marker for item in chapters),
+    )
+
+
+def next_chapter_target(
+    chapters: list[BookChapter],
+    file_index: int,
+    offset_ms: int,
+) -> tuple[int, int] | None:
+    """``(file_index, offset_ms)`` of the next chapter, or None on the last one.
+
+    None means the listener is already on the last chapter of the last file.
+    The offset is that chapter's start, which is 0 when the chapter is a whole
+    file.
+    """
+
+    if not chapters:
+        return None
+    current = chapter_index_at(chapters, file_index, offset_ms)
+    if current + 1 >= len(chapters):
+        return None
+    nxt = chapters[current + 1]
+    return nxt.file_index, nxt.start_ms
+
+
+def previous_chapter_target(
+    chapters: list[BookChapter],
+    file_index: int,
+    offset_ms: int,
+) -> tuple[int, int]:
+    """Previous-chapter target.
+
+    More than a few seconds into a chapter, restart that chapter. Inside the
+    opening window, step back one chapter. The first chapter restarts at its
+    start. With no markers this matches :func:`previous_target`: restart the
+    file, or step back one file from its opening seconds.
+    """
+
+    if not chapters:
+        return previous_target(file_index, offset_ms)
+    current = chapter_index_at(chapters, file_index, offset_ms)
+    chapter = chapters[current]
+    into = int(offset_ms) - chapter.start_ms
+    if current <= 0 or into > RESTART_CHAPTER_AFTER_MS:
+        return chapter.file_index, chapter.start_ms
+    previous = chapters[current - 1]
+    return previous.file_index, previous.start_ms
 
 
 def timeline_duration_ms(real_duration_ms: int, position_ms: int, *, finishing: bool) -> int:
