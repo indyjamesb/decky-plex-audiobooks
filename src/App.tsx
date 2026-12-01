@@ -292,6 +292,15 @@ export function App() {
   );
 }
 
+function chapterPlace(status: PlaybackStatus): string {
+  const count = status.chapter_count;
+  const number = status.chapter_index + 1;
+  if (status.chapter_source === "marker") {
+    return count > 1 ? `Chapter ${number} of ${count}` : "Chapter";
+  }
+  return count > 1 ? `File ${number} of ${count}` : "Single file";
+}
+
 function PlayerView({
   status,
   error,
@@ -350,9 +359,7 @@ function PlayerView({
                   <div style={{ opacity: 0.8, whiteSpace: "normal" }}>{book.author}</div>
                   <div style={{ opacity: 0.7, marginTop: 4, whiteSpace: "normal" }}>
                     {status?.paused ? "Paused · " : ""}
-                    {book.chapter_count > 1
-                      ? `File ${book.chapter_index + 1} of ${book.chapter_count}`
-                      : "Single file"}
+                    {chapterPlace(book)}
                     {book.chapter_title ? ` · ${book.chapter_title}` : ""}
                   </div>
                 </div>
@@ -751,9 +758,9 @@ function BookView({
   if (!book) return null;
   let cursor = 0;
   const chapters = detail.tracks.map((chapter) => {
-    const start = cursor;
+    const fallback = cursor;
     cursor += chapter.duration_ms || 0;
-    return { ...chapter, start };
+    return { ...chapter, start: chapter.book_start_ms ?? fallback };
   });
 
   async function start(trackIndex: number, offsetMs: number) {
@@ -801,7 +808,11 @@ function BookView({
           </PanelSectionRow>
           {chapters.map((chapter) => (
             <PanelSectionRow key={chapter.index}>
-              <ButtonItem layout="below" disabled={starting} onClick={() => void start(chapter.index, 0)}>
+              <ButtonItem
+                layout="below"
+                disabled={starting}
+                onClick={() => void start(chapter.file_index ?? chapter.index, chapter.start_ms ?? 0)}
+              >
                 <div style={{ whiteSpace: "normal", textAlign: "left" }}>
                   {chapter.title || `Chapter ${chapter.index + 1}`}
                   <span style={{ opacity: 0.7 }}>{` · ${formatTime(chapter.start)}`}</span>

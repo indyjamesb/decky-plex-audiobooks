@@ -8,6 +8,12 @@ Features: one Plex server and library, browse and search, playback in the backgr
 
 ## Changelog
 
+### 0.5.5
+
+- **Chapters inside a single audiobook file.** A book that is one file, such as an `.m4b`, shows the chapters Plex has for that file (Introduction, Chapter 1, Chapter 2, and so on) instead of one chapter named after the file. The chapter you are in follows your place in the book. Next and Previous go to the start of the next or previous chapter. Next no longer skips to the end of the book or marks it played, until you are on the last chapter.
+- **Books made of separate files are unchanged.** If those files have no chapters inside them, each file is still a chapter. Next and Previous still move between files.
+- **Files that also have their own chapters.** In a multi-file book, chapters inside a file are listed in order, and a file with no chapters is still one chapter. Next and Previous move through that list. Moving to a different file still saves your place the way changing files did before. Plex still stores your place in the file you are listening to.
+
 ### 0.5.4
 
 - **Speed controls fit the Quick Access menu.** The −0.05 and +0.05 buttons were wider than the panel, so +0.05 was cut off at the right edge. They now share one row with the speed readout, and the chapter buttons (Prev, -30s, Play, +30s, Next) use the same compact size so their labels stay on screen. Speed still moves in steps of 0.05 from 0.50x to 3.00x.
@@ -60,7 +66,7 @@ This plugin is not in the Decky plugin store. It is unofficial and is not affili
 
 You need [Decky Loader](https://decky.xyz/), a Plex server with a Music library of audiobooks, and `ffplay`. SteamOS ships `ffplay` with ffmpeg (`/usr/bin/ffplay`). If a playback error says ffplay is missing, install ffmpeg from Desktop Mode and try again.
 
-Download `plex-audiobooks-v0.5.4.zip` from the [latest release](https://github.com/indyjamesb/decky-plex-audiobooks/releases/latest).
+Download `plex-audiobooks-v0.5.5.zip` from the [latest release](https://github.com/indyjamesb/decky-plex-audiobooks/releases/latest).
 
 1. Open the Quick Access menu (the `...` button) and open Decky. The title bar says **Decky**. Press the gear (its description is **Open Decky Settings**).
 2. Open **General**. Under **Other**, turn on **Developer mode**. A **Developer** page then appears in the settings sidebar.
@@ -93,7 +99,7 @@ Over SSH, you can unpack the zip yourself:
 
 ```bash
 sudo mkdir -p ~/homebrew/plugins
-sudo unzip -o /path/to/plex-audiobooks-v0.5.4.zip -d ~/homebrew/plugins
+sudo unzip -o /path/to/plex-audiobooks-v0.5.5.zip -d ~/homebrew/plugins
 sudo systemctl restart plugin_loader
 ```
 
@@ -109,7 +115,7 @@ pnpm test
 pnpm run package
 ```
 
-`pnpm test` runs the Python unit tests. `pnpm run package` writes `release/plex-audiobooks-v0.5.4.zip`.
+`pnpm test` runs the Python unit tests. `pnpm run package` writes `release/plex-audiobooks-v0.5.5.zip`.
 
 `pnpm run build` only produces `dist/index.js`. A manual install without the zip is the plugin directory containing `dist/`, `main.py`, `deck_hid.py`, `game_audio.py`, `player.py`, `plex.py`, `plex_auth.py`, `progress.py`, `plugin.json`, `package.json`, `LICENSE`, `NOTICE`, and `README.md`.
 
@@ -149,15 +155,15 @@ With **Store track progress** on, this plugin writes your place in each chapter 
 
 ## How to listen
 
-- **Library** lists books (Plex albums) with the author. The default order is recently played (`lastViewedAt`, then `addedAt`, then title). You can also sort by title, author, or recently added. The choice is saved. Search matches album titles. Open a book to see the cover, author, and files.
+- **Library** lists books (Plex albums) with the author. The default order is recently played (`lastViewedAt`, then `addedAt`, then title). You can also sort by title, author, or recently added. The choice is saved. Search matches album titles. Open a book to see the cover, author, and chapters.
 - **Play / Resume** reads Plex's saved progress and starts there. A finished book starts over.
 - Playback is an `ffplay` process started by the Python backend. Closing the Quick Access Menu does not stop it, and a focused game does not stop it, as long as the Deck stays awake.
-- **Pause**, **Stop and save progress**, **-30s**, **+30s**, **previous**, and **next** are in the panel. **Stop and save progress** stops playback and writes the current position to Plex. When that save succeeds, the book is unloaded: the panel clears and this Deck sends no further progress for it. The next **Resume** loads the book from Plex, so a position saved here is not written back over listening you did in another app. If the save fails, the book stays loaded (playback stays stopped) and the panel shows the error, so the position is not dropped. Previous restarts the current file once you are a few seconds in; from the start of a file it goes back one file. Next marks the current file played in Plex and starts the next one.
+- **Pause**, **Stop and save progress**, **-30s**, **+30s**, **previous**, and **next** are in the panel. **Stop and save progress** stops playback and writes the current position to Plex. When that save succeeds, the book is unloaded: the panel clears and this Deck sends no further progress for it. The next **Resume** loads the book from Plex, so a position saved here is not written back over listening you did in another app. If the save fails, the book stays loaded (playback stays stopped) and the panel shows the error, so the position is not dropped. Previous and Next follow chapters. On a book made of separate files with no chapters inside those files, each file is a chapter: once you are a few seconds in, Previous restarts that file, and from the start of a file it goes back one file. Next marks that file played in Plex and starts the next one. On one file that has its own chapters, such as an `.m4b`, Previous and Next jump to the start of the previous or next chapter in that file. Next does not skip to the end or mark the book played. From the last chapter, Next ends the book the same way as the last file of a multi-file book. A few seconds into a chapter, Previous restarts that chapter; from the start of a chapter it goes back one.
 - **Speed** moves in steps of 0.05 from 0.50x to 3.00x, so 1.20x is a real step. The last speed is saved. Changing it restarts the file at the current position.
 - **Book volume** is the audiobook only. On SteamOS it is applied with `pactl` when that exists. Otherwise it is applied the next time a file starts.
 - **Game volume** sets every other app's audio, such as the game, without touching the book. 100 is full volume.
 - **Lower game while book plays** turns the game down to the **Lowered game volume** level while the book plays, and puts it back when you pause or stop. Book and game audio go to whatever output the Deck is using: speakers, Bluetooth headphones, or the dock.
-- The book bar is your place in the whole book. The chapter bar is your place in the current file.
+- The book bar is your place in the whole book. The chapter bar is your place in the current chapter. When the file has no chapters of its own, that chapter is the whole file.
 - **Play/pause button** defaults to R4, including while a game is focused. The backend reads the controller at `/dev/hidraw` (the Deck's built-in controller, a Steam Controller, an Xbox Wireless Controller or DualSense over Bluetooth, or a Switch Pro Controller over USB) and toggles playback itself, so it still works after the Quick Access Menu closes. One button fires on press. A combo fires when those buttons are held together. Repeats inside 400 ms are ignored. **Clear** turns it off. **Program button** waits until every button is up, then records the next press (release, or about 2 seconds from the first press). The A press that opens Program is not saved. The panel shows the result, for example `R4` or `L4 + R4`, and **Cancel** aborts. Leave a back button unbound in that game’s Steam Input layout; a combo can still reach the game. Touch bits are ignored.
 - L4 (byte 13 bit `0x02`) and R4 (byte 13 bit `0x04`) were captured in a game. Other Deck button names follow Linux `drivers/hid/hid-steam.c` (`steam_do_deck_input_event`) and SDL `SDL_hidapi_steamdeck.c` (`SteamDeckButtons`). Set **Log level** to Debug. Lines look like `hidraw nodes hidraw2`, `hidraw input hidraw2`, `hidraw buttons R4`, and `hidraw shortcut fire R4`. Each toggle also writes one Info line: `Shortcut toggled playback (hidraw)`.
 - `SteamClient.Input.RegisterForControllerInputMessages` is still registered for the Steam UI. It does not toggle while the hidraw reader is open, so one press is not applied twice. On the Steam client from Oct 31 2026 that callback does not run in a game.
@@ -165,13 +171,13 @@ With **Store track progress** on, this plugin writes your place in each chapter 
 
 ### Progress sync
 
-Plex stores `viewOffset` per file, in milliseconds. For a multi-file book the plugin treats that the way Music Assistant's Plex audiobook support does: the resume point is the furthest file that still has an offset, and files before it count at their full length. A run of files that Plex has marked played, with the offset cleared, is skipped so the next file starts at the beginning. One `.m4b` is just one file, so `viewOffset` is the place inside that file.
+Plex stores `viewOffset` per file, in milliseconds. For a multi-file book the plugin treats that the way Music Assistant's Plex audiobook support does: the resume point is the furthest file that still has an offset, and files before it count at their full length. A run of files that Plex has marked played, with the offset cleared, is skipped so the next file starts at the beginning. One `.m4b` is just one file, so `viewOffset` is the place inside that file. If Plex has chapter markers on that file, those are the chapters you see and skip between. The saved place is still the position in the file, which is what another app resumes. A file with no markers, or only one, stays a single chapter. A book of several files uses each file as a chapter. If some of those files also have chapters inside them, the list is those chapters in file order, and a file without them is still one chapter. Moving from one file to another still saves progress the way it did before.
 
-While a file is playing, the plugin tells Plex with `GET /:/timeline` about every 10 seconds, and again on pause, stop, and seek. `time` and `playbackTime` are the position in milliseconds. The timeline duration is reported longer than the real file until the file actually finishes, because Plex otherwise marks an item watched at about 90% and drops the resume point. When a file finishes, or you press Next, the plugin scrobbles that file (`/:/scrobble`) so the position is saved for any Plex client.
+While a file is playing, the plugin tells Plex with `GET /:/timeline` about every 10 seconds, and again on pause, stop, and seek. `time` and `playbackTime` are the position in milliseconds. The timeline duration is reported longer than the real file until the file actually finishes, because Plex otherwise marks an item watched at about 90% and drops the resume point. When a file finishes, or you press Next on the last chapter of that file, the plugin scrobbles that file (`/:/scrobble`) so the position is saved for any Plex client. Next inside a file that has its own chapters seeks to the next chapter and does not scrobble the file.
 
 **Stop and save progress** sends one stopped timeline update for the current file. After Plex accepts it, the plugin drops the loaded book and cancels the 10-second reporter, chapter-align work, and any reconnect timer. Nothing after that sends another update for that session. **Resume** reads `viewOffset` from Plex again.
 
-Choosing a chapter, pressing Next or Previous, or skipping backward also rewrites nearby Plex progress: earlier unfinished files are marked played, and later saved offsets are cleared, so the file you are on is the resume point. That can mark files played that you did not listen through. Pause and the 10-second updates only move the current file's offset.
+Choosing a chapter in another file, pressing Previous back into an earlier file, or skipping backward across files also rewrites nearby Plex progress: earlier unfinished files are marked played, and later saved offsets are cleared, so the file you are on is the resume point. That can mark files played that you did not listen through. Next and Previous inside the same file only move your place in that file. Pause and the 10-second updates only move the current file's offset.
 
 ## Logs
 
@@ -205,7 +211,7 @@ The unit tests cover the progress math, including a chapter that exits at its re
 - DualSense over USB, a Switch Pro Controller over Bluetooth, and Steam Controller buttons other than the two back buttons.
 - Whether a button bound in a game's Steam Input layout still reaches the shortcut. Leave the shortcut button unbound in that game to be safe.
 - HTTPS servers with a private certificate. The plugin verifies HTTPS certificates, so a self-signed one is expected to fail.
-- Embedded chapters inside one `.m4b`. Next and previous follow Plex tracks, so a book Plex shows as one file is one chapter.
+- Chapter markers on a Deck. Unit tests cover a one-file book with 60 chapters and a multi-file book without them. It has not been tried on a device.
 - Volume changes while playing when `pactl` is missing.
 - A dropped stream or waking the Deck in the middle of a chapter. The plugin should reconnect to the same chapter and should not mark it played. That path is covered by unit tests and has not been tried on a Deck.
 - **Check for updates** and Decky's install prompt. Not tried on a Deck.
